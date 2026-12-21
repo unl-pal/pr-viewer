@@ -1,0 +1,9 @@
+services:
+  pr-viewer:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      PR_VIEWER_DATA_DIR: /data
+    volumes:
+      - ./data:/data:ro

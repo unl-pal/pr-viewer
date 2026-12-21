@@ -4,7 +4,10 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const inputDir = path.resolve(root, process.env.PR_VIEWER_DATA_DIR || "data");
-const outputDir = path.join(root, "public", "data");
+const outputDir = path.resolve(
+  root,
+  process.env.PR_VIEWER_DATA_OUTPUT_DIR || path.join("public", "data"),
+);
 
 const MAX_DIFF_BYTES = 500_000;
 const MAX_TEXT_CHARS = 20_000;
@@ -559,5 +562,5 @@ writeJson(path.join(outputDir, "manifest.json"), {
 console.log(
   `Indexed ${entries.length} pull request${entries.length === 1 ? "" : "s"} from ${inputDir}`,
 );
-if (!isDirectory(inputDir))
+if (!isInputDirectory(inputDir))
   console.log("No data/ directory found; created an empty manifest.");

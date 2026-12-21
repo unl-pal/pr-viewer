@@ -86,6 +86,67 @@ PR_VIEWER_DATA_DIR=/path/to/data npm run dev
 
 The indexer runs automatically before `npm run dev` and `npm run build`.
 
+## Docker
+
+The project can build a self-contained Docker image. The image indexes the dataset when the container starts, so the dataset can be mounted at runtime without rebuilding the image.
+
+Build the image:
+
+```bash
+docker build -t pr-viewer .
+```
+
+Run it with a dataset mounted read-only at the default `/data` location:
+
+```bash
+docker run --rm \
+  -p 8080:8080 \
+  -v /path/to/dataset:/data:ro \
+  pr-viewer
+```
+
+Then open:
+
+```text
+http://localhost:8080/
+```
+
+To mount the dataset somewhere else inside the container, set `PR_VIEWER_DATA_DIR` to that container path:
+
+```bash
+docker run --rm \
+  -p 8080:8080 \
+  -v /path/to/dataset:/input:ro \
+  -e PR_VIEWER_DATA_DIR=/input \
+  pr-viewer
+```
+
+The container listens on port `8080` by default. To use another port inside the container, set `PORT` and adjust the published port:
+
+```bash
+docker run --rm \
+  -p 9090:9090 \
+  -e PORT=9090 \
+  -v /path/to/dataset:/data:ro \
+  pr-viewer
+```
+
+A convenience `compose.yaml` is also included. It expects the dataset at `./data` and can be started with:
+
+```bash
+docker compose up --build
+```
+
+Dataset changes are indexed during container startup. Restart or recreate the container after changing the dataset:
+
+```bash
+docker compose up --force-recreate
+```
+
+A rebuild is not required for dataset-only changes; recreating or restarting the container is enough because indexing happens at container startup.
+
+The container runs as the unprivileged `node` user. Ensure the mounted dataset files and directories are readable by that user or by everyone.
+
 ## Browsing pull requests
 
 The home page provides:
