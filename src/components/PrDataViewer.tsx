@@ -50,6 +50,12 @@ function activityLabel(activity: string, user: string, timestamp: string) {
   return `${activity} by ${user}${timestamp ? `, ${date(timestamp)}` : ""}`;
 }
 
+function isVisiblePullRequestReview(review: PullRequestReview) {
+  return (
+    review.state.toUpperCase() !== "COMMENTED" || Boolean(review.body.trim())
+  );
+}
+
 function HeadingGitHubLink({
   href,
   label,
@@ -588,7 +594,7 @@ function sectionLinksForData(data: PullRequestData | null): PrSectionLink[] {
   if (data.commits?.length) {
     links.push({ id: "pr-section-commits", label: "Commits" });
   }
-  if (data.reviews?.length) {
+  if (data.reviews?.some(isVisiblePullRequestReview)) {
     links.push({ id: "pr-section-reviews", label: "Reviews" });
   }
   if (data.review_comments?.length) {
@@ -775,7 +781,7 @@ export default function PrDataViewer({
 
   const pr = data.pr;
   const comments = data.comments ?? [];
-  const reviews = data.reviews ?? [];
+  const reviews = (data.reviews ?? []).filter(isVisiblePullRequestReview);
   const reviewComments = data.review_comments ?? [];
   const commits = data.commits ?? [];
   const timeline = data.timeline ?? [];
