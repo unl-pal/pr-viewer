@@ -1438,7 +1438,7 @@ button.sortable-header-button:hover {
   border: 1px solid #d0d7de;
   border-radius: 8px;
   margin: 0 0 0.75rem;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .commit-card,
@@ -1802,9 +1802,27 @@ button.sortable-header-button:hover {
 
 .collapsible-comment summary {
   background: white;
+  border-radius: 7px 7px 0 0;
   cursor: pointer;
   font-weight: 600;
   padding: 0.65rem 0.8rem;
+  position: sticky;
+  top: calc(
+    var(--topbar-height, 4rem) + var(--pr-section-nav-height, 0px) + 0.5rem
+  );
+  z-index: 3;
+}
+
+.collapsible-comment:not([open]) summary {
+  border-radius: 7px;
+}
+
+.collapsible-comment[open] summary {
+  border-bottom: 1px solid #d0d7de;
+}
+
+.review-comment-replies .collapsible-comment summary {
+  position: static;
 }
 
 .collapsible-comment summary:focus-visible {
@@ -1834,7 +1852,7 @@ button.sortable-header-button:hover {
   position: absolute;
   text-decoration: none;
   white-space: nowrap;
-  z-index: 2;
+  z-index: 4;
 }
 
 .heading-github-link:hover {
@@ -1856,7 +1874,7 @@ button.sortable-header-button:hover {
 
 .discussion-comment-body {
   background: #f6f8fa;
-  border-top: 1px solid #d0d7de;
+  border-radius: 0 0 7px 7px;
   padding: 0.8rem;
 }
 
@@ -1871,6 +1889,43 @@ button.sortable-header-button:hover {
 .review-comment-path {
   font-size: 0.78rem;
   overflow-wrap: anywhere;
+}
+
+.review-comment-thread-list,
+.review-comment-replies {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.review-comment-thread-item {
+  min-width: 0;
+}
+
+.review-comment-thread-list
+  > .review-comment-thread-item
+  + .review-comment-thread-item {
+  margin-top: 0.75rem;
+}
+
+.review-comment-replies {
+  border-left: 3px solid #9fb2d0;
+  display: grid;
+  gap: 0.65rem;
+  margin: 0.8rem 0 0;
+  padding-left: 0.8rem;
+}
+
+.review-comment-thread-item .discussion-item {
+  margin-bottom: 0;
+}
+
+.review-comment-reply-label {
+  color: #315edb;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .review-comment-context {
@@ -2380,6 +2435,24 @@ button.sortable-header-button:hover {
 
 .diff-code-text {
   white-space: inherit;
+}
+
+mark.security-reference-highlight,
+mark.security-reference-highlight * {
+  background-color: #fff200;
+  color: #172033;
+}
+
+mark.security-reference-highlight {
+  font-weight: 700;
+}
+
+@media (forced-colors: active) {
+  mark.security-reference-highlight,
+  mark.security-reference-highlight * {
+    background-color: Mark;
+    color: MarkText;
+  }
 }
 
 .diff-hunk-row td {

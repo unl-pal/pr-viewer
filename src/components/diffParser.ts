@@ -19,6 +19,13 @@ export type DiffHunk = {
   lines: DiffSourceLine[];
 };
 
+export type DiffLineRangeSelection = {
+  line: number | null;
+  startLine?: number | null;
+  side?: string;
+  startSide?: string | null;
+};
+
 export type DiffFile = {
   index: number;
   oldPath: string;
@@ -272,6 +279,82 @@ export function parseDiffHunks(diffHunk: string): DiffHunk[] {
     `diff --git a/review-comment b/review-comment\n--- a/review-comment\n+++ b/review-comment\n${normalized}\n`,
   );
   return files[0]?.hunks ?? [];
+}
+
+function diffLineIndex(
+  lines: DiffSourceLine[],
+  lineNumber: number | null | undefined,
+  side: string | null | undefined,
+) {
+  if (typeof lineNumber !== "number" || !Number.isFinite(lineNumber)) return -1;
+
+  const normalizedSide = side?.toUpperCase();
+  if (normalizedSide === "LEFT") {
+    return lines.findIndex((line) => line.oldLineNumber === lineNumber);
+  }
+  if (normalizedSide === "RIGHT") {
+    return lines.findIndex((line) => line.newLineNumber === lineNumber);
+  }
+  return lines.findIndex(
+    (line) =>
+      line.oldLineNumber === lineNumber || line.newLineNumber === lineNumber,
+  );
+}
+
+function hunkWithLines(hunk: DiffHunk, lines: DiffSourceLine[]): DiffHunk {
+  const oldLineNumbers = lines
+    .map((line) => line.oldLineNumber)
+    .filter((lineNumber): lineNumber is number => lineNumber != null);
+  const newLineNumbers = lines
+    .map((line) => line.newLineNumber)
+    .filter((lineNumber): lineNumber is number => lineNumber != null);
+
+  return {
+    ...hunk,
+    lines,
+    oldStart: oldLineNumbers[0] ?? hunk.oldStart,
+    oldLines: oldLineNumbers.length,
+    newStart: newLineNumbers[0] ?? hunk.newStart,
+    newLines: newLineNumbers.length,
+  };
+}
+
+/**
+ * Reduce parsed review-comment hunks to the diff rows selected by a line or
+ * multi-line review comment. Endpoints are located using the side-aware line
+ * numbers encoded in the hunk; rows between those endpoints are retained so a
+ * changed block remains visually contiguous. If the metadata cannot be matched
+ * to the hunk, the original hunks are returned rather than hiding context.
+ */
+export function selectDiffHunkLines(
+  hunks: DiffHunk[],
+  selection: DiffLineRangeSelection,
+): DiffHunk[] {
+  if (selection.line == null) return hunks;
+
+  const endLine = selection.line;
+  const startLine = selection.startLine ?? endLine;
+  const selectedHunks: DiffHunk[] = [];
+
+  for (const hunk of hunks) {
+    const endIndex = diffLineIndex(hunk.lines, endLine, selection.side);
+    const startIndex = diffLineIndex(
+      hunk.lines,
+      startLine,
+      selection.startSide || selection.side,
+    );
+    if (startIndex < 0 || endIndex < 0) continue;
+
+    const firstIndex = Math.min(startIndex, endIndex);
+    let lastIndex = Math.max(startIndex, endIndex);
+    while (hunk.lines[lastIndex + 1]?.type === "meta") lastIndex += 1;
+
+    selectedHunks.push(
+      hunkWithLines(hunk, hunk.lines.slice(firstIndex, lastIndex + 1)),
+    );
+  }
+
+  return selectedHunks.length ? selectedHunks : hunks;
 }
 
 /**

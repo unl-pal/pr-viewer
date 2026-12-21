@@ -25,7 +25,13 @@ export type PullRequestReviewComment = PullRequestComment & {
   diff_hunk: string;
   diff_hunk_truncated: boolean;
   line: number | null;
+  start_line: number | null;
+  original_line: number | null;
+  original_start_line: number | null;
   side: string;
+  start_side: string;
+  subject_type: string;
+  in_reply_to_id: number | null;
 };
 
 export type PullRequestCommit = {

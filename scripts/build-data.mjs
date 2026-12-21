@@ -174,15 +174,181 @@ function reviewPayload(review) {
   };
 }
 
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
+
+function parseDiffHunkRows(lines, headerMatch, startIndex) {
+  const rows = [];
+  let oldCursor = Number(headerMatch[1]);
+  let newCursor = Number(headerMatch[3]);
+  let index = startIndex;
+
+  while (index < lines.length && !HUNK_HEADER_RE.test(lines[index])) {
+    const text = lines[index];
+    const prefix = text.slice(0, 1);
+    const row = {
+      text,
+      type: "meta",
+      old_line: null,
+      new_line: null,
+      old_before: oldCursor,
+      new_before: newCursor,
+    };
+
+    if (prefix === " ") {
+      row.type = "context";
+      row.old_line = oldCursor;
+      row.new_line = newCursor;
+      oldCursor += 1;
+      newCursor += 1;
+    } else if (prefix === "-") {
+      row.type = "delete";
+      row.old_line = oldCursor;
+      oldCursor += 1;
+    } else if (prefix === "+") {
+      row.type = "add";
+      row.new_line = newCursor;
+      newCursor += 1;
+    }
+
+    rows.push(row);
+    index += 1;
+  }
+
+  return [rows, index];
+}
+
+function diffRowLineIndex(rows, lineNumber, side) {
+  if (!Number.isInteger(lineNumber)) return -1;
+
+  const normalizedSide = (side || "").toUpperCase();
+  for (const [index, row] of rows.entries()) {
+    if (normalizedSide === "LEFT" && row.old_line === lineNumber) return index;
+    if (normalizedSide === "RIGHT" && row.new_line === lineNumber) return index;
+    if (
+      normalizedSide !== "LEFT" &&
+      normalizedSide !== "RIGHT" &&
+      (row.old_line === lineNumber || row.new_line === lineNumber)
+    ) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function renderSelectedDiffHunk(headerMatch, rows) {
+  const oldLineNumbers = rows
+    .map((row) => row.old_line)
+    .filter((line) => line !== null);
+  const newLineNumbers = rows
+    .map((row) => row.new_line)
+    .filter((line) => line !== null);
+  const firstRow = rows[0];
+
+  const oldStart = oldLineNumbers.length
+    ? Math.min(...oldLineNumbers)
+    : Math.max(firstRow.old_before - 1, 0);
+  const newStart = newLineNumbers.length
+    ? Math.min(...newLineNumbers)
+    : Math.max(firstRow.new_before - 1, 0);
+
+  const section = headerMatch[5] || "";
+  const header = `@@ -${oldStart},${oldLineNumbers.length} +${newStart},${newLineNumbers.length} @@${section}`;
+  return [header, ...rows.map((row) => row.text)].join("\n");
+}
+
+function selectDiffHunkLines(diffHunk, line, startLine, side, startSide) {
+  if (!diffHunk || line == null) return diffHunk;
+
+  const endLine = line;
+  const selectionStartLine = startLine ?? endLine;
+  const lines = String(diffHunk).split(/\r?\n/);
+  if (lines[lines.length - 1] === "") lines.pop();
+  const singleHunk =
+    lines.filter((text) => HUNK_HEADER_RE.test(text)).length === 1;
+  const renderedHunks = [];
+  let index = 0;
+
+  while (index < lines.length) {
+    const headerMatch = lines[index].match(HUNK_HEADER_RE);
+    if (!headerMatch) {
+      index += 1;
+      continue;
+    }
+
+    const [rows, nextIndex] = parseDiffHunkRows(lines, headerMatch, index + 1);
+    let endIndex = diffRowLineIndex(rows, endLine, side);
+    let startIndex = diffRowLineIndex(
+      rows,
+      selectionStartLine,
+      startSide || side,
+    );
+    if (endIndex < 0 && singleHunk) {
+      const contentIndexes = rows
+        .map((row, rowIndex) => (row.type !== "meta" ? rowIndex : -1))
+        .filter((rowIndex) => rowIndex >= 0);
+      if (contentIndexes.length) {
+        endIndex = contentIndexes[contentIndexes.length - 1];
+        if (startIndex < 0) startIndex = endIndex;
+      }
+    } else if (startIndex < 0) {
+      startIndex = endIndex;
+    }
+    if (startIndex >= 0 && endIndex >= 0) {
+      const firstIndex = Math.min(startIndex, endIndex);
+      let lastIndex = Math.max(startIndex, endIndex);
+      while (
+        lastIndex + 1 < rows.length &&
+        rows[lastIndex + 1].type === "meta"
+      ) {
+        lastIndex += 1;
+      }
+      renderedHunks.push(
+        renderSelectedDiffHunk(
+          headerMatch,
+          rows.slice(firstIndex, lastIndex + 1),
+        ),
+      );
+    }
+    index = nextIndex;
+  }
+
+  return renderedHunks.length ? renderedHunks.join("\n") : diffHunk;
+}
+
+function reviewCommentLineSelection(comment) {
+  if (comment.original_line != null) {
+    return [comment.original_line, comment.original_start_line];
+  }
+  return [comment.line, comment.start_line];
+}
+
 function reviewCommentPayload(comment) {
-  const [diffHunk, diffHunkTruncated] = truncateText(comment.diff_hunk, 10_000);
+  let diffHunkValue = comment.diff_hunk;
+  if (comment.subject_type === "line") {
+    const [selectionLine, selectionStartLine] =
+      reviewCommentLineSelection(comment);
+    diffHunkValue = selectDiffHunkLines(
+      diffHunkValue,
+      selectionLine,
+      selectionStartLine,
+      comment.side,
+      comment.start_side,
+    );
+  }
+  const [diffHunk, diffHunkTruncated] = truncateText(diffHunkValue, 10_000);
   return {
     ...commentPayload(comment),
     path: comment.path || "",
     diff_hunk: diffHunk,
     diff_hunk_truncated: diffHunkTruncated,
     line: comment.line ?? comment.original_line ?? null,
+    start_line: comment.start_line ?? null,
+    original_line: comment.original_line ?? null,
+    original_start_line: comment.original_start_line ?? null,
     side: comment.side || "",
+    start_side: comment.start_side || "",
+    subject_type: comment.subject_type || "",
+    in_reply_to_id: comment.in_reply_to_id ?? null,
   };
 }
 

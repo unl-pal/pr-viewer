@@ -4,14 +4,21 @@ import { scrollBehaviorRespectingReducedMotion } from "../motion";
 import { useAnnouncer } from "../announcerContext";
 import { ScrollRegion } from "./ScrollRegion";
 import {
+  highlightSecurityHtml,
+  highlightSecurityText,
+  normalizeSecurityReferences,
+} from "../securityReferences";
+import {
   buildSplitRows,
   describeDiffLine,
   describeHunkRange,
   parseDiffHunks,
   parseUnifiedDiff,
+  selectDiffHunkLines,
   type DiffCell,
   type DiffFile,
   type DiffHunk,
+  type DiffLineRangeSelection,
   type DiffSourceLine,
 } from "./diffParser";
 
@@ -70,16 +77,24 @@ function languageForPath(path: string) {
   return extensionLanguages[extension] || "";
 }
 
-function highlightedHtml(text: string, path: string) {
+function highlightedHtml(
+  text: string,
+  path: string,
+  securityReferences: readonly string[],
+) {
   const language = languageForPath(path);
   if (!language || text.length > 2_000 || !text.trim()) return null;
-  const cacheKey = `${language}\0${text}`;
+
+  const referencesKey =
+    normalizeSecurityReferences(securityReferences).join("\0");
+  const cacheKey = `${language}\0${referencesKey}\0${text}`;
   if (highlightCache.has(cacheKey)) return highlightCache.get(cacheKey) ?? null;
 
   let html: string | null = null;
   if (hljs.getLanguage(language)) {
     try {
       html = hljs.highlight(text, { language }).value;
+      html = highlightSecurityHtml(html, securityReferences);
     } catch {
       html = null;
     }
@@ -89,9 +104,23 @@ function highlightedHtml(text: string, path: string) {
   return html;
 }
 
-function HighlightedCode({ text, path }: { text: string; path: string }) {
-  const html = highlightedHtml(text, path);
-  if (html === null) return <span className="diff-code-text">{text}</span>;
+function HighlightedCode({
+  text,
+  path,
+  securityReferences,
+}: {
+  text: string;
+  path: string;
+  securityReferences: readonly string[];
+}) {
+  const html = highlightedHtml(text, path, securityReferences);
+  if (html === null) {
+    return (
+      <span className="diff-code-text">
+        {highlightSecurityText(text, securityReferences)}
+      </span>
+    );
+  }
   return (
     <span
       className="diff-code-text hljs"
@@ -197,11 +226,13 @@ function DiffTreeNode({
   node,
   depth,
   selectedFileIndex,
+  securityReferences,
   onSelectFile,
 }: {
   node: TreeNode;
   depth: number;
   selectedFileIndex: number | null;
+  securityReferences: readonly string[];
   onSelectFile: (file: DiffFile) => void;
 }) {
   if (node.file) {
@@ -222,7 +253,9 @@ function DiffTreeNode({
           >
             {file.status.charAt(0).toUpperCase()}
           </span>
-          <span className="diff-tree-file-name">{node.name}</span>
+          <span className="diff-tree-file-name">
+            {highlightSecurityText(node.name, securityReferences)}
+          </span>
           <span className="visually-hidden">, {file.status} file</span>
           <span className="diff-tree-stats">
             {file.additions > 0 && <AdditionsStat count={file.additions} />}
@@ -238,7 +271,9 @@ function DiffTreeNode({
       <details open className="diff-tree-directory">
         <summary style={{ paddingLeft: `${0.35 + depth * 0.85}rem` }}>
           <span className="diff-tree-caret" aria-hidden="true" />
-          <span className="diff-tree-directory-name">{node.name}</span>
+          <span className="diff-tree-directory-name">
+            {highlightSecurityText(node.name, securityReferences)}
+          </span>
         </summary>
         {/* role="list" is intentionally redundant: list-style:none removes
             list semantics in some browser/screen-reader combinations. */}
@@ -250,6 +285,7 @@ function DiffTreeNode({
               node={child}
               depth={depth + 1}
               selectedFileIndex={selectedFileIndex}
+              securityReferences={securityReferences}
               onSelectFile={onSelectFile}
             />
           ))}
@@ -265,7 +301,15 @@ function DiffLineNumber({ cell }: { cell: DiffCell }) {
   );
 }
 
-function DiffCodeCell({ cell, path }: { cell: DiffCell; path: string }) {
+function DiffCodeCell({
+  cell,
+  path,
+  securityReferences,
+}: {
+  cell: DiffCell;
+  path: string;
+  securityReferences: readonly string[];
+}) {
   const sign =
     cell.type === "add" ? "+" : cell.type === "delete" ? "−" : "\u00a0";
   return (
@@ -273,7 +317,11 @@ function DiffCodeCell({ cell, path }: { cell: DiffCell; path: string }) {
       {cell.type === "empty" ? null : (
         <>
           <span className="diff-sign">{sign}</span>
-          <HighlightedCode text={cell.content} path={path} />
+          <HighlightedCode
+            text={cell.content}
+            path={path}
+            securityReferences={securityReferences}
+          />
         </>
       )}
     </td>
@@ -290,10 +338,12 @@ function DiffHunkView({
   hunk,
   hunkIndex,
   path,
+  securityReferences,
 }: {
   hunk: DiffHunk;
   hunkIndex: number;
   path: string;
+  securityReferences: readonly string[];
 }) {
   const rows = useMemo(() => buildSplitRows(hunk.lines), [hunk]);
 
@@ -309,21 +359,34 @@ function DiffHunkView({
         <tr className="diff-hunk-row">
           <td colSpan={4}>
             <span>
-              Hunk {hunkIndex + 1}: {describeHunkRange(hunk)}
+              {highlightSecurityText(
+                `Hunk ${hunkIndex + 1}: ${describeHunkRange(hunk)}`,
+                securityReferences,
+              )}
             </span>
           </td>
         </tr>
         {rows.map((row) =>
           row.kind === "meta" ? (
             <tr className="diff-meta-row" key={row.key}>
-              <td colSpan={4}>{row.content}</td>
+              <td colSpan={4}>
+                {highlightSecurityText(row.content, securityReferences)}
+              </td>
             </tr>
           ) : (
             <tr key={row.key}>
               <DiffLineNumber cell={row.left} />
-              <DiffCodeCell cell={row.left} path={path} />
+              <DiffCodeCell
+                cell={row.left}
+                path={path}
+                securityReferences={securityReferences}
+              />
               <DiffLineNumber cell={row.right} />
-              <DiffCodeCell cell={row.right} path={path} />
+              <DiffCodeCell
+                cell={row.right}
+                path={path}
+                securityReferences={securityReferences}
+              />
             </tr>
           ),
         )}
@@ -335,12 +398,18 @@ function DiffHunkView({
 function LinearDiffLine({
   line,
   path,
+  securityReferences,
 }: {
   line: DiffSourceLine;
   path: string;
+  securityReferences: readonly string[];
 }) {
   if (line.type === "meta") {
-    return <li className="diff-linear-line meta">{line.content}</li>;
+    return (
+      <li className="diff-linear-line meta">
+        {highlightSecurityText(line.content, securityReferences)}
+      </li>
+    );
   }
 
   const sign =
@@ -353,7 +422,11 @@ function LinearDiffLine({
         <span className="diff-sign">{sign}</span>
       </span>
       <span className="visually-hidden">{describeDiffLine(line)}</span>
-      <HighlightedCode text={line.content} path={path} />
+      <HighlightedCode
+        text={line.content}
+        path={path}
+        securityReferences={securityReferences}
+      />
     </li>
   );
 }
@@ -370,15 +443,20 @@ function LinearDiffHunk({
   hunk,
   hunkIndex,
   path,
+  securityReferences,
 }: {
   hunk: DiffHunk;
   hunkIndex: number;
   path: string;
+  securityReferences: readonly string[];
 }) {
   return (
     <div className="diff-linear-hunk">
       <p className="diff-linear-hunk-header">
-        Hunk {hunkIndex + 1}: {describeHunkRange(hunk)}
+        {highlightSecurityText(
+          `Hunk ${hunkIndex + 1}: ${describeHunkRange(hunk)}`,
+          securityReferences,
+        )}
       </p>
       {/* eslint-disable-next-line jsx-a11y/no-redundant-roles -- preserves list semantics when CSS removes markers */}
       <ul className="diff-linear-lines" role="list">
@@ -387,6 +465,7 @@ function LinearDiffHunk({
             key={`${path}-${hunkIndex}-${lineIndex}`}
             line={line}
             path={path}
+            securityReferences={securityReferences}
           />
         ))}
       </ul>
@@ -397,9 +476,11 @@ function LinearDiffHunk({
 function LinearFileDiff({
   file,
   visible,
+  securityReferences,
 }: {
   file: DiffFile;
   visible: boolean;
+  securityReferences: readonly string[];
 }) {
   return (
     <div className={visible ? "diff-linear" : "visually-hidden"}>
@@ -413,6 +494,7 @@ function LinearFileDiff({
           hunk={hunk}
           hunkIndex={index}
           path={file.path}
+          securityReferences={securityReferences}
         />
       ))}
     </div>
@@ -422,11 +504,38 @@ function LinearFileDiff({
 export function DiffHunkPreview({
   diffHunk,
   path,
+  securityReferences = [],
+  selectionLine,
+  selectionSide,
+  selectionStartLine,
+  selectionStartSide,
 }: {
   diffHunk: string;
   path: string;
+  securityReferences?: readonly string[];
+  selectionLine?: number | null;
+  selectionSide?: string;
+  selectionStartLine?: number | null;
+  selectionStartSide?: string;
 }) {
-  const hunks = useMemo(() => parseDiffHunks(diffHunk), [diffHunk]);
+  const hunks = useMemo(() => {
+    const parsedHunks = parseDiffHunks(diffHunk);
+    if (selectionLine == null) return parsedHunks;
+
+    const lineRange: DiffLineRangeSelection = {
+      line: selectionLine,
+      startLine: selectionStartLine,
+      side: selectionSide,
+      startSide: selectionStartSide,
+    };
+    return selectDiffHunkLines(parsedHunks, lineRange);
+  }, [
+    diffHunk,
+    selectionLine,
+    selectionSide,
+    selectionStartLine,
+    selectionStartSide,
+  ]);
 
   if (!hunks.length) {
     return (
@@ -435,7 +544,7 @@ export function DiffHunkPreview({
         className="diff-text diff-hunk-fallback"
         label={`Diff hunk for ${path}`}
       >
-        {diffHunk}
+        {highlightSecurityText(diffHunk, securityReferences)}
       </ScrollRegion>
     );
   }
@@ -446,7 +555,13 @@ export function DiffHunkPreview({
       label={`Diff preview for ${path}`}
     >
       {hunks.map((hunk, index) => (
-        <DiffHunkView key={index} hunk={hunk} hunkIndex={index} path={path} />
+        <DiffHunkView
+          key={index}
+          hunk={hunk}
+          hunkIndex={index}
+          path={path}
+          securityReferences={securityReferences}
+        />
       ))}
       <div className="visually-hidden">
         {hunks.map((hunk, index) => (
@@ -455,6 +570,7 @@ export function DiffHunkPreview({
             hunk={hunk}
             hunkIndex={index}
             path={path}
+            securityReferences={securityReferences}
           />
         ))}
       </div>
@@ -476,12 +592,14 @@ function FileDiff({
   open,
   selected,
   viewMode,
+  securityReferences,
   onToggle,
 }: {
   file: DiffFile;
   open: boolean;
   selected: boolean;
   viewMode: DiffViewMode;
+  securityReferences: readonly string[];
   onToggle: (open: boolean) => void;
 }) {
   return (
@@ -500,7 +618,9 @@ function FileDiff({
             <span className={`diff-status-pill ${file.status}`}>
               {file.status}
             </span>
-            <span className="diff-file-path">{displayFilePath(file)}</span>
+            <span className="diff-file-path">
+              {highlightSecurityText(displayFilePath(file), securityReferences)}
+            </span>
           </span>
           <span className="diff-file-stats">
             {file.additions > 0 && <AdditionsStat count={file.additions} />}
@@ -515,7 +635,11 @@ function FileDiff({
           >
             {file.hunks.length ? (
               viewMode === "unified" ? (
-                <LinearFileDiff file={file} visible />
+                <LinearFileDiff
+                  file={file}
+                  visible
+                  securityReferences={securityReferences}
+                />
               ) : (
                 <>
                   {file.hunks.map((hunk, index) => (
@@ -524,9 +648,14 @@ function FileDiff({
                       hunk={hunk}
                       hunkIndex={index}
                       path={file.path}
+                      securityReferences={securityReferences}
                     />
                   ))}
-                  <LinearFileDiff file={file} visible={false} />
+                  <LinearFileDiff
+                    file={file}
+                    visible={false}
+                    securityReferences={securityReferences}
+                  />
                 </>
               )
             ) : (
@@ -568,9 +697,11 @@ function initialOpenFiles(files: DiffFile[]) {
 export default function DiffViewer({
   diff,
   truncated,
+  securityReferences = [],
 }: {
   diff: string;
   truncated?: boolean;
+  securityReferences?: readonly string[];
 }) {
   const parsedFiles = useMemo(() => parseUnifiedDiff(diff), [diff]);
   const files = useMemo(
@@ -666,7 +797,7 @@ export default function DiffViewer({
           </p>
         </div>
         <ScrollRegion as="pre" className="diff-text" label="Raw patch">
-          {diff}
+          {highlightSecurityText(diff, securityReferences)}
         </ScrollRegion>
       </div>
     );
@@ -780,6 +911,7 @@ export default function DiffViewer({
                 node={node}
                 depth={0}
                 selectedFileIndex={selectedFileIndex}
+                securityReferences={securityReferences}
                 onSelectFile={selectFile}
               />
             ))}
@@ -795,6 +927,7 @@ export default function DiffViewer({
                 open={openFiles.has(file.index)}
                 selected={selectedFileIndex === file.index}
                 viewMode={viewMode}
+                securityReferences={securityReferences}
                 onToggle={(open) =>
                   setOpenFiles((current) => {
                     const next = new Set(current);
@@ -816,7 +949,7 @@ export default function DiffViewer({
       <details className="raw-diff-details">
         <summary>View raw textual patch</summary>
         <ScrollRegion as="pre" className="diff-text" label="Raw patch">
-          {diff}
+          {highlightSecurityText(diff, securityReferences)}
         </ScrollRegion>
       </details>
     </div>

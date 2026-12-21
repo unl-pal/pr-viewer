@@ -6,6 +6,7 @@ import {
   type AnchorHTMLAttributes,
   type ReactNode,
   type HTMLAttributes,
+  type InputHTMLAttributes,
   type TableHTMLAttributes,
   type ThHTMLAttributes,
 } from "react";
@@ -26,6 +27,11 @@ import DiffViewer, { DiffHunkPreview } from "./DiffViewer";
 import ExternalLink from "./ExternalLink";
 import { ScrollRegion } from "./ScrollRegion";
 import { scrollBehaviorRespectingReducedMotion } from "../motion";
+import {
+  highlightSecurityText,
+  normalizeSecurityReferences,
+  rehypeSecurityReferences,
+} from "../securityReferences";
 
 function date(value: string | undefined) {
   return value ? new Date(value).toLocaleString() : "—";
@@ -164,6 +170,7 @@ function truncationNote(truncated: boolean | undefined) {
 }
 
 type MarkdownAnchorProps = AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps;
+type MarkdownInputProps = InputHTMLAttributes<HTMLInputElement> & ExtraProps;
 type MarkdownTableProps = TableHTMLAttributes<HTMLTableElement> & ExtraProps;
 type MarkdownPreProps = HTMLAttributes<HTMLPreElement> & ExtraProps;
 type MarkdownTableHeaderProps = ThHTMLAttributes<HTMLTableCellElement> &
@@ -188,6 +195,26 @@ function MarkdownLink({
       {children}
     </a>
   );
+}
+
+function MarkdownInput({
+  node,
+  checked,
+  type,
+  ...inputProps
+}: MarkdownInputProps) {
+  void node;
+  if (type === "checkbox") {
+    return (
+      <input
+        {...inputProps}
+        aria-label={checked ? "Completed task" : "Incomplete task"}
+        checked={checked}
+        type={type}
+      />
+    );
+  }
+  return <input {...inputProps} checked={checked} type={type} />;
 }
 
 function MarkdownTable({ node, children, ...tableProps }: MarkdownTableProps) {
@@ -223,17 +250,29 @@ function MarkdownTableHeader({
 
 const markdownComponents: Components = {
   a: MarkdownLink,
+  input: MarkdownInput,
   pre: MarkdownPre,
   table: MarkdownTable,
   th: MarkdownTableHeader,
 };
 
-function GitHubMarkdown({ children }: { children: string }) {
+function GitHubMarkdown({
+  children,
+  securityReferences = [],
+}: {
+  children: string;
+  securityReferences?: readonly string[];
+}) {
   return (
     <div className="markdown-body">
       <Markdown
         components={markdownComponents}
-        rehypePlugins={[rehypeRaw, rehypeSanitize, rehypeHighlight]}
+        rehypePlugins={[
+          rehypeRaw,
+          rehypeSanitize,
+          rehypeHighlight,
+          [rehypeSecurityReferences, { references: securityReferences }],
+        ]}
         remarkPlugins={[remarkGfm]}
       >
         {children}
@@ -289,6 +328,159 @@ function issueCommentElementId(comment: TimelineLocalTarget, index: number) {
 
 function reviewCommentElementId(comment: TimelineLocalTarget, index: number) {
   return `pr-review-comment-${comment.id ?? `position-${index}`}`;
+}
+
+type ReviewCommentThreadNode = {
+  comment: PullRequestReviewComment;
+  index: number;
+  nodeKey: string;
+  isReply: boolean;
+  replies: ReviewCommentThreadNode[];
+};
+
+function buildReviewCommentThreads(comments: PullRequestReviewComment[]) {
+  const nodes = comments.map((comment, index) => ({
+    comment,
+    index,
+    nodeKey: `${comment.id ?? "position"}-${index}`,
+    isReply: false,
+    replies: [] as ReviewCommentThreadNode[],
+  }));
+  const nodesById = new Map<number, ReviewCommentThreadNode>();
+  for (const node of nodes) {
+    if (
+      typeof node.comment.id === "number" &&
+      !nodesById.has(node.comment.id)
+    ) {
+      nodesById.set(node.comment.id, node);
+    }
+  }
+
+  const roots: ReviewCommentThreadNode[] = [];
+  const parents = new Map<ReviewCommentThreadNode, ReviewCommentThreadNode>();
+  for (const node of nodes) {
+    const parentId = node.comment.in_reply_to_id;
+    const parent =
+      typeof parentId === "number" ? nodesById.get(parentId) : undefined;
+    let circular = false;
+    const seen = new Set<ReviewCommentThreadNode>();
+    let ancestor = parent;
+    while (ancestor && !seen.has(ancestor)) {
+      if (ancestor === node) {
+        circular = true;
+        break;
+      }
+      seen.add(ancestor);
+      ancestor = parents.get(ancestor);
+    }
+
+    if (parent && !circular) {
+      node.isReply = true;
+      parent.replies.push(node);
+      parents.set(node, parent);
+    } else {
+      roots.push(node);
+    }
+  }
+  return roots;
+}
+
+function ReviewCommentThreadItem({
+  controlKey,
+  initialOpen,
+  node,
+  securityReferences,
+}: {
+  controlKey: number;
+  initialOpen: boolean;
+  node: ReviewCommentThreadNode;
+  securityReferences: string[];
+}) {
+  const { comment, index, replies } = node;
+  return (
+    <li className="review-comment-thread-item">
+      <HeadingLinkedDetails
+        detailsClassName="discussion-item collapsible-comment"
+        href={comment.html_url}
+        id={reviewCommentElementId(comment, index)}
+        initialOpen={initialOpen}
+        label={activityLabel(
+          "review comment",
+          comment.user.login,
+          comment.created_at,
+        )}
+        shellClassName="discussion-link-shell"
+        summary={
+          <>
+            {node.isReply ? (
+              <>
+                <span className="review-comment-reply-label">Reply</span> ·{" "}
+              </>
+            ) : null}
+            {comment.user.login} · {date(comment.created_at)}
+            {!node.isReply && comment.path ? (
+              <>
+                {" "}
+                ·{" "}
+                <code className="review-comment-path">
+                  {highlightSecurityText(comment.path, securityReferences)}
+                  {comment.line ? `:${comment.line}` : ""}
+                </code>
+              </>
+            ) : null}
+          </>
+        }
+      >
+        <div className="discussion-comment-body">
+          {!node.isReply && comment.diff_hunk ? (
+            <div className="review-comment-context">
+              <DiffHunkPreview
+                diffHunk={comment.diff_hunk}
+                selectionLine={
+                  comment.subject_type === "line"
+                    ? (comment.original_line ?? comment.line)
+                    : undefined
+                }
+                selectionStartLine={
+                  comment.subject_type === "line"
+                    ? (comment.original_start_line ?? comment.start_line)
+                    : undefined
+                }
+                selectionSide={
+                  comment.subject_type === "line" ? comment.side : undefined
+                }
+                selectionStartSide={
+                  comment.subject_type === "line"
+                    ? comment.start_side
+                    : undefined
+                }
+                path={comment.path}
+                securityReferences={securityReferences}
+              />
+              {truncationNote(comment.diff_hunk_truncated)}
+            </div>
+          ) : null}
+          <GitHubMarkdown securityReferences={securityReferences}>
+            {comment.body}
+          </GitHubMarkdown>
+          {truncationNote(comment.body_truncated)}
+          {replies.length ? (
+            <ol className="review-comment-replies">
+              {replies.map((reply) => (
+                <ReviewCommentThreadItem
+                  controlKey={controlKey}
+                  initialOpen={initialOpen}
+                  key={`${reply.nodeKey}-${controlKey}`}
+                  node={reply}
+                  securityReferences={securityReferences}
+                />
+              ))}
+            </ol>
+          ) : null}
+        </div>
+      </HeadingLinkedDetails>
+    </li>
+  );
 }
 
 function reviewElementId(review: TimelineLocalTarget, index: number) {
@@ -376,6 +568,14 @@ function timelineTargetId(
   return null;
 }
 
+function securityReferencesForData(data: PullRequestData | null): string[] {
+  if (!data?.available) return [];
+  return normalizeSecurityReferences([
+    ...(data.cves ?? []),
+    ...(data.cwes ?? []).flatMap((cwe) => [cwe.id, ...cwe.via_cves]),
+  ]);
+}
+
 function sectionLinksForData(data: PullRequestData | null): PrSectionLink[] {
   if (!data?.available) return [];
 
@@ -423,7 +623,51 @@ export default function PrDataViewer({
     key: 0,
   });
   const sectionLinks = useMemo(() => sectionLinksForData(data), [data]);
+  const securityReferences = useMemo(
+    () => securityReferencesForData(data),
+    [data],
+  );
+  const reviewCommentThreads = useMemo(
+    () => buildReviewCommentThreads(data?.review_comments ?? []),
+    [data],
+  );
+  const hasSectionNavigation =
+    sectionLinks.length + (includeLabelFormJump ? 1 : 0) > 1;
   const [activeSection, setActiveSection] = useState("");
+  const sectionNavRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const sectionNav = sectionNavRef.current;
+    const root = document.documentElement;
+    if (!sectionNav) {
+      root.style.removeProperty("--pr-section-nav-height");
+      return undefined;
+    }
+
+    const updateSectionNavHeight = () => {
+      const isSticky =
+        window.getComputedStyle(sectionNav).position === "sticky";
+      const height = isSticky ? sectionNav.getBoundingClientRect().height : 0;
+      root.style.setProperty("--pr-section-nav-height", `${height}px`);
+    };
+
+    updateSectionNavHeight();
+    window.addEventListener("resize", updateSectionNavHeight);
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        window.removeEventListener("resize", updateSectionNavHeight);
+        root.style.removeProperty("--pr-section-nav-height");
+      };
+    }
+
+    const observer = new ResizeObserver(updateSectionNavHeight);
+    observer.observe(sectionNav);
+    return () => {
+      window.removeEventListener("resize", updateSectionNavHeight);
+      observer.disconnect();
+      root.style.removeProperty("--pr-section-nav-height");
+    };
+  }, [hasSectionNavigation]);
 
   useEffect(() => {
     const elements = sectionLinks
@@ -470,7 +714,12 @@ export default function PrDataViewer({
     const element = document.getElementById(id);
     if (!element) return;
     if (element instanceof HTMLDetailsElement) {
-      element.open = true;
+      let detailsElement: HTMLDetailsElement | null = element;
+      while (detailsElement) {
+        detailsElement.open = true;
+        detailsElement =
+          detailsElement.parentElement?.closest("details") ?? null;
+      }
       element
         .querySelector<HTMLElement>("summary")
         ?.focus({ preventScroll: true });
@@ -538,7 +787,12 @@ export default function PrDataViewer({
       <div className="local-data-header">
         <div>
           <p className="eyebrow">Local GitHub API data</p>
-          <h2>{pr?.title || "Pull request details"}</h2>
+          <h2>
+            {highlightSecurityText(
+              pr?.title || "Pull request details",
+              securityReferences,
+            )}
+          </h2>
           <p className="muted">
             {pr?.state}
             {pr?.merged ? " · merged" : ""}
@@ -593,8 +847,12 @@ export default function PrDataViewer({
         </div>
       ) : null}
 
-      {sectionLinks.length + (includeLabelFormJump ? 1 : 0) > 1 ? (
-        <nav className="pr-section-nav" aria-label="Pull request sections">
+      {hasSectionNavigation ? (
+        <nav
+          className="pr-section-nav"
+          aria-label="Pull request sections"
+          ref={sectionNavRef}
+        >
           <span className="pr-section-nav-label">Jump to</span>
           {sectionLinks.map((section) => (
             <button
@@ -648,13 +906,30 @@ export default function PrDataViewer({
               {pr.head.repo}:{pr.head.ref}
             </dd>
             <dt>Labels</dt>
-            <dd>{pr.labels.length ? pr.labels.join(", ") : "—"}</dd>
+            <dd>
+              {pr.labels.length
+                ? highlightSecurityText(
+                    pr.labels.join(", "),
+                    securityReferences,
+                  )
+                : "—"}
+            </dd>
             <dt>Assignees</dt>
-            <dd>{pr.assignees.length ? pr.assignees.join(", ") : "—"}</dd>
+            <dd>
+              {pr.assignees.length
+                ? highlightSecurityText(
+                    pr.assignees.join(", "),
+                    securityReferences,
+                  )
+                : "—"}
+            </dd>
             <dt>Reviewers</dt>
             <dd>
               {pr.requested_reviewers.length
-                ? pr.requested_reviewers.join(", ")
+                ? highlightSecurityText(
+                    pr.requested_reviewers.join(", "),
+                    securityReferences,
+                  )
                 : "—"}
             </dd>
           </dl>
@@ -662,7 +937,9 @@ export default function PrDataViewer({
             <details className="pr-description-details" open>
               <summary>Pull request description</summary>
               <div className="pr-description-content">
-                <GitHubMarkdown>{pr.body}</GitHubMarkdown>
+                <GitHubMarkdown securityReferences={securityReferences}>
+                  {pr.body}
+                </GitHubMarkdown>
                 {truncationNote(pr.body_truncated)}
               </div>
             </details>
@@ -729,6 +1006,7 @@ export default function PrDataViewer({
             <DiffViewer
               diff={data.diff.content}
               truncated={data.diff.truncated}
+              securityReferences={securityReferences}
             />
           </>
         ) : (
@@ -752,7 +1030,10 @@ export default function PrDataViewer({
               summary={
                 <>
                   <code>{commit.sha.slice(0, 10)}</code>{" "}
-                  {commit.message.split("\n")[0]}
+                  {highlightSecurityText(
+                    commit.message.split("\n")[0],
+                    securityReferences,
+                  )}
                   <span className="muted">
                     {" "}
                     +{commit.additions}/−{commit.deletions}
@@ -760,7 +1041,9 @@ export default function PrDataViewer({
                 </>
               }
             >
-              <p className="pre-wrap">{commit.message}</p>
+              <p className="pre-wrap">
+                {highlightSecurityText(commit.message, securityReferences)}
+              </p>
               <p className="muted small">
                 {commit.author_name} · {date(commit.author_date)} ·{" "}
                 {commit.diff_available
@@ -790,10 +1073,16 @@ export default function PrDataViewer({
                           <td className="url-cell">
                             {file.blob_url ? (
                               <ExternalLink href={file.blob_url}>
-                                {file.filename}
+                                {highlightSecurityText(
+                                  file.filename,
+                                  securityReferences,
+                                )}
                               </ExternalLink>
                             ) : (
-                              file.filename
+                              highlightSecurityText(
+                                file.filename,
+                                securityReferences,
+                              )
                             )}
                           </td>
                           <td>{file.status}</td>
@@ -840,7 +1129,9 @@ export default function PrDataViewer({
             >
               <div className="discussion-comment-body">
                 {review.body ? (
-                  <GitHubMarkdown>{review.body}</GitHubMarkdown>
+                  <GitHubMarkdown securityReferences={securityReferences}>
+                    {review.body}
+                  </GitHubMarkdown>
                 ) : null}
               </div>
             </HeadingLinkedDetails>
@@ -854,50 +1145,18 @@ export default function PrDataViewer({
             <h2>Review comments</h2>
             <DetailsControls setControl={setReviewCommentsControl} />
           </div>
-          {reviewComments.map((comment, index) => (
-            <HeadingLinkedDetails
-              detailsClassName="discussion-item collapsible-comment"
-              href={comment.html_url}
-              id={reviewCommentElementId(comment, index)}
-              initialOpen={reviewCommentsControl.open}
-              key={`${comment.id}-${reviewCommentsControl.key}`}
-              label={activityLabel(
-                "review comment",
-                comment.user.login,
-                comment.created_at,
-              )}
-              shellClassName="discussion-link-shell"
-              summary={
-                <>
-                  {comment.user.login} · {date(comment.created_at)}
-                  {comment.path ? (
-                    <>
-                      {" "}
-                      ·{" "}
-                      <code className="review-comment-path">
-                        {comment.path}
-                        {comment.line ? `:${comment.line}` : ""}
-                      </code>
-                    </>
-                  ) : null}
-                </>
-              }
-            >
-              <div className="discussion-comment-body">
-                {comment.diff_hunk ? (
-                  <div className="review-comment-context">
-                    <DiffHunkPreview
-                      diffHunk={comment.diff_hunk}
-                      path={comment.path}
-                    />
-                    {truncationNote(comment.diff_hunk_truncated)}
-                  </div>
-                ) : null}
-                <GitHubMarkdown>{comment.body}</GitHubMarkdown>
-                {truncationNote(comment.body_truncated)}
-              </div>
-            </HeadingLinkedDetails>
-          ))}
+          <ol className="review-comment-thread-list">
+            {reviewCommentThreads.map((thread) => (
+              <ReviewCommentThreadItem
+                controlKey={reviewCommentsControl.key}
+                initialOpen={reviewCommentsControl.open}
+                key={`${thread.nodeKey}-${reviewCommentsControl.key}`}
+                node={thread}
+                securityReferences={securityReferences}
+              />
+            ))}
+          </ol>
+          {truncationNote(data.review_comments_truncated)}
         </section>
       ) : null}
 
@@ -928,7 +1187,9 @@ export default function PrDataViewer({
               }
             >
               <div className="discussion-comment-body">
-                <GitHubMarkdown>{comment.body}</GitHubMarkdown>
+                <GitHubMarkdown securityReferences={securityReferences}>
+                  {comment.body}
+                </GitHubMarkdown>
                 {truncationNote(comment.body_truncated)}
               </div>
             </HeadingLinkedDetails>
@@ -1008,7 +1269,9 @@ export default function PrDataViewer({
                     </span>
                   </div>
                   {event.message && !isLinkedActivity ? (
-                    <p className="pre-wrap muted">{event.message}</p>
+                    <p className="pre-wrap muted">
+                      {highlightSecurityText(event.message, securityReferences)}
+                    </p>
                   ) : null}
                 </div>
               );
