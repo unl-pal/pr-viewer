@@ -1,4 +1,4 @@
-FROM node:22-alpine AS build
+FROM --platform=$BUILDPLATFORM node:22-alpine AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -15,9 +15,8 @@ ENV NODE_ENV=production \
     PORT=8080
 WORKDIR /app
 
-COPY --from=build /app/dist ./dist
-COPY scripts/build-data.mjs scripts/serve-static.mjs scripts/docker-entrypoint.sh ./scripts/
-RUN chown -R node:node /app
+COPY --from=build --chown=node:node /app/dist ./dist
+COPY --chown=node:node scripts/build-data.mjs scripts/serve-static.mjs scripts/docker-entrypoint.sh ./scripts/
 
 USER node
 EXPOSE 8080

@@ -88,7 +88,7 @@ The indexer runs automatically before `npm run dev` and `npm run build`.
 
 ## Docker
 
-The project can build a self-contained Docker image. The image indexes the dataset when the container starts, so the dataset can be mounted at runtime without rebuilding the image.
+The project can build a self-contained Docker image. The image indexes the dataset when the container starts, so the dataset can be mounted at runtime without rebuilding the image. Images published through GitHub Actions are multi-architecture images supporting both `linux/amd64` and `linux/arm64` hosts, including Apple-silicon Macs.
 
 Build the image:
 
@@ -154,8 +154,8 @@ The container runs as the unprivileged `node` user. Ensure the mounted dataset f
 The repository includes a GitHub Actions workflow at `.github/workflows/publish-image.yml`. On every push to `main`, it builds the Docker image and publishes it to GitHub Container Registry as:
 
 ```text
-ghcr.io/<owner>/<repository>:latest
-ghcr.io/<owner>/<repository>:sha-<commit>
+ghcr.io/unl-pal/pr-viewer:latest
+ghcr.io/unl-pal/pr-viewer:sha-<commit>
 ```
 
 The workflow uses the repository's automatic `GITHUB_TOKEN` with `packages: write` permission, so no separate registry token is required for a standard same-repository setup. After the first successful publication, review the package visibility and repository linkage in GitHub's package settings if the image should be publicly pullable.
@@ -166,7 +166,7 @@ The published image can be run without building locally:
 docker run --rm \
   -p 8080:8080 \
   -v /path/to/dataset:/input:ro \
-  ghcr.io/<owner>/<repository>:latest
+  ghcr.io/unl-pal/pr-viewer:latest
 ```
 
 ## Browsing pull requests
