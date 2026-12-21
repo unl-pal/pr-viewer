@@ -11,7 +11,7 @@ RUN npm run build
 
 FROM node:22-alpine
 ENV NODE_ENV=production \
-    PR_VIEWER_DATA_DIR=/data \
+    PR_VIEWER_DATA_DIR=/input \
     PORT=8080
 WORKDIR /app
 

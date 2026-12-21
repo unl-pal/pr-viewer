@@ -96,12 +96,12 @@ Build the image:
 docker build -t pr-viewer .
 ```
 
-Run it with a dataset mounted read-only at the default `/data` location:
+Run it with a dataset mounted read-only at the default `/input` location:
 
 ```bash
 docker run --rm \
   -p 8080:8080 \
-  -v /path/to/dataset:/data:ro \
+  -v /path/to/dataset:/input:ro \
   pr-viewer
 ```
 
@@ -111,13 +111,15 @@ Then open:
 http://localhost:8080/
 ```
 
-To mount the dataset somewhere else inside the container, set `PR_VIEWER_DATA_DIR` to that container path:
+No dataset environment variable is needed for the normal workflow: the image is configured to read `/input`, so mounting the host dataset there is sufficient.
+
+If you need to use a different container path for an advanced deployment, mount the dataset there and set `PR_VIEWER_DATA_DIR` to the same path:
 
 ```bash
 docker run --rm \
   -p 8080:8080 \
-  -v /path/to/dataset:/input:ro \
-  -e PR_VIEWER_DATA_DIR=/input \
+  -v /path/to/dataset:/custom-input:ro \
+  -e PR_VIEWER_DATA_DIR=/custom-input \
   pr-viewer
 ```
 
@@ -127,7 +129,7 @@ The container listens on port `8080` by default. To use another port inside the 
 docker run --rm \
   -p 9090:9090 \
   -e PORT=9090 \
-  -v /path/to/dataset:/data:ro \
+  -v /path/to/dataset:/input:ro \
   pr-viewer
 ```
 
@@ -146,6 +148,26 @@ docker compose up --force-recreate
 A rebuild is not required for dataset-only changes; recreating or restarting the container is enough because indexing happens at container startup.
 
 The container runs as the unprivileged `node` user. Ensure the mounted dataset files and directories are readable by that user or by everyone.
+
+### Automated publication to GHCR
+
+The repository includes a GitHub Actions workflow at `.github/workflows/publish-image.yml`. On every push to `main`, it builds the Docker image and publishes it to GitHub Container Registry as:
+
+```text
+ghcr.io/<owner>/<repository>:latest
+ghcr.io/<owner>/<repository>:sha-<commit>
+```
+
+The workflow uses the repository's automatic `GITHUB_TOKEN` with `packages: write` permission, so no separate registry token is required for a standard same-repository setup. After the first successful publication, review the package visibility and repository linkage in GitHub's package settings if the image should be publicly pullable.
+
+The published image can be run without building locally:
+
+```bash
+docker run --rm \
+  -p 8080:8080 \
+  -v /path/to/dataset:/input:ro \
+  ghcr.io/<owner>/<repository>:latest
+```
 
 ## Browsing pull requests
 
