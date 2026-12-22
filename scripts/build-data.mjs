@@ -21,6 +21,12 @@ const MAX_JSON_BYTES = 25_000_000;
 const MAX_REVIEW_FILES = 200;
 const MAX_COMMIT_FILES = 100;
 const MAX_TOTAL_JSON_BYTES = 50_000_000;
+const MAX_AGENT_TASK_ITEMS = 50;
+const MAX_AGENT_SESSION_ITEMS = 20;
+const MAX_AGENT_PROMPT_BYTES = 40_000;
+const MAX_AGENT_PROMPT_CHARS = 20_000;
+const MAX_AGENT_LOG_BYTES = 250_000;
+const MAX_TOTAL_AGENT_LOG_BYTES = 1_000_000;
 
 function truncateText(value, limit = MAX_TEXT_CHARS) {
   if (value == null) return ["", false];
@@ -41,6 +47,55 @@ function isDirectory(file) {
     return fs.lstatSync(file).isDirectory();
   } catch {
     return false;
+  }
+}
+
+function pathExists(file) {
+  try {
+    fs.lstatSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function openCacheFile(file) {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const handle = fs.openSync(file, flags);
+  try {
+    if (!fs.fstatSync(handle).isFile()) throw new Error("not a regular file");
+    return handle;
+  } catch (error) {
+    fs.closeSync(handle);
+    throw error;
+  }
+}
+
+function readTextCapped(file, limit) {
+  const handle = openCacheFile(file);
+  try {
+    const size = fs.fstatSync(handle).size;
+    const buffer = Buffer.alloc(limit + 1);
+    let bytesRead = 0;
+    while (bytesRead < buffer.length) {
+      const count = fs.readSync(
+        handle,
+        buffer,
+        bytesRead,
+        buffer.length - bytesRead,
+        null,
+      );
+      if (count === 0) break;
+      bytesRead += count;
+    }
+    const truncated = bytesRead > limit || size > limit;
+    return [
+      buffer.subarray(0, Math.min(bytesRead, limit)).toString("utf8"),
+      truncated,
+      size,
+    ];
+  } finally {
+    fs.closeSync(handle);
   }
 }
 
@@ -454,6 +509,314 @@ function projectLanguage(prJson) {
   return typeof language === "string" ? language.trim().slice(0, 100) : "";
 }
 
+function compareNumericText(left, right) {
+  const significantLeft = left.replace(/^0+/, "") || "0";
+  const significantRight = right.replace(/^0+/, "") || "0";
+  if (significantLeft.length !== significantRight.length) {
+    return significantLeft.length - significantRight.length;
+  }
+  if (significantLeft === significantRight) return 0;
+  return significantLeft < significantRight ? -1 : 1;
+}
+
+function naturalNameCompare(left, right) {
+  const leftParts = left.split(/(\d+)/);
+  const rightParts = right.split(/(\d+)/);
+  const length = Math.max(leftParts.length, rightParts.length);
+
+  for (let index = 0; index < length; index += 1) {
+    const leftPart = leftParts[index];
+    const rightPart = rightParts[index];
+    if (leftPart === undefined) return -1;
+    if (rightPart === undefined) return 1;
+    const leftNumeric = /^\d+$/.test(leftPart);
+    const rightNumeric = /^\d+$/.test(rightPart);
+    if (leftNumeric && rightNumeric) {
+      const comparison = compareNumericText(leftPart, rightPart);
+      if (comparison) return comparison;
+      continue;
+    }
+    if (leftNumeric !== rightNumeric) return leftNumeric ? -1 : 1;
+    const leftText = leftPart.toLowerCase();
+    const rightText = rightPart.toLowerCase();
+    if (leftText !== rightText) return leftText < rightText ? -1 : 1;
+  }
+
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+function safeText(value, limit = 1_000) {
+  if (value == null) return "";
+  const text = typeof value === "string" ? value : String(value);
+  return truncateText(text, limit)[0];
+}
+
+function sortedSessionJsonPaths(sessionsDir) {
+  if (!isDirectory(sessionsDir)) return [];
+  try {
+    return fs
+      .readdirSync(sessionsDir)
+      .filter((name) => name.endsWith(".json"))
+      .sort(naturalNameCompare)
+      .map((name) => path.join(sessionsDir, name));
+  } catch {
+    return [];
+  }
+}
+
+function agentSequenceFromStem(stem) {
+  const separatorIndex = stem.indexOf("-");
+  if (separatorIndex <= 0) return "";
+  const prefix = stem.slice(0, separatorIndex);
+  return /^\d+$/.test(prefix) ? prefix : "";
+}
+
+function readAgentPrompt(taskDir, sequence, metadataPrompt, warnings) {
+  let source = typeof metadataPrompt === "string" ? metadataPrompt : "";
+  let fileTruncated = false;
+  const promptsDir = path.join(taskDir, "prompts");
+  const promptPath = path.join(promptsDir, `${sequence}.txt`);
+  if (sequence && isDirectory(promptsDir) && pathExists(promptPath)) {
+    if (!isRegularFile(promptPath)) {
+      warnings.push(
+        `Skipped ${path.basename(promptPath)}: not a regular file or is a symlink.`,
+      );
+    } else {
+      try {
+        const [content, truncated] = readTextCapped(
+          promptPath,
+          MAX_AGENT_PROMPT_BYTES,
+        );
+        fileTruncated = truncated;
+        if (content.trim()) source = content;
+      } catch (error) {
+        warnings.push(
+          `Could not read ${path.basename(promptPath)}: ${error.message}`,
+        );
+      }
+    }
+  }
+  const [prompt, textTruncated] = truncateText(source, MAX_AGENT_PROMPT_CHARS);
+  return [prompt, fileTruncated || textTruncated];
+}
+
+function emptyAgentLog() {
+  return {
+    available: false,
+    content: "",
+    truncated: false,
+    size_bytes: 0,
+  };
+}
+
+function readAgentLog(file, warnings, budget) {
+  const empty = emptyAgentLog();
+  if (!pathExists(file)) return empty;
+  if (!isRegularFile(file)) {
+    warnings.push(
+      `Skipped ${path.basename(file)}: not a regular file or is a symlink.`,
+    );
+    return empty;
+  }
+  if (budget.remaining <= 0) {
+    warnings.push(
+      `Skipped ${path.basename(file)}: agent log size budget exhausted.`,
+    );
+    return empty;
+  }
+
+  const limit = Math.min(MAX_AGENT_LOG_BYTES, budget.remaining);
+  try {
+    const [content, truncated, size] = readTextCapped(file, limit);
+    budget.remaining = Math.max(0, budget.remaining - Math.min(size, limit));
+    return {
+      available: true,
+      content,
+      truncated,
+      size_bytes: size,
+    };
+  } catch (error) {
+    warnings.push(`Could not read ${path.basename(file)}: ${error.message}`);
+    return empty;
+  }
+}
+
+function agentSessionPayload(
+  session,
+  sessionPath,
+  taskDir,
+  fallbackSequence,
+  warnings,
+  logBudget,
+) {
+  const sessionObject =
+    session && typeof session === "object" && !Array.isArray(session)
+      ? session
+      : {};
+  const stem = sessionPath ? path.parse(sessionPath).name : "";
+  let sequence = stem ? agentSequenceFromStem(stem) : "";
+  if (!sequence) sequence = fallbackSequence;
+  const [prompt, promptTruncated] = readAgentPrompt(
+    taskDir,
+    sequence,
+    sessionObject.prompt,
+    warnings,
+  );
+  const log = sessionPath
+    ? readAgentLog(
+        path.join(path.dirname(sessionPath), `${stem}.log`),
+        warnings,
+        logBudget,
+      )
+    : emptyAgentLog();
+
+  return {
+    id: safeText(sessionObject.id, 200),
+    name: safeText(sessionObject.name, 500),
+    state: safeText(sessionObject.state, 100),
+    model: safeText(sessionObject.model, 200),
+    base_ref: safeText(sessionObject.base_ref, 300),
+    head_ref: safeText(sessionObject.head_ref, 300),
+    created_at: safeText(sessionObject.created_at, 100),
+    updated_at: safeText(sessionObject.updated_at, 100),
+    completed_at: safeText(sessionObject.completed_at, 100),
+    prompt,
+    prompt_truncated: promptTruncated,
+    log,
+  };
+}
+
+function quotePathPart(value) {
+  return encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+function agentTaskHtmlUrl(owner, repo, taskId) {
+  if (!taskId) return "";
+  return `https://github.com/${quotePathPart(owner)}/${quotePathPart(repo)}/tasks/${quotePathPart(taskId)}`;
+}
+
+function loadAgentTasks(directory, warnings, budget, owner, repo) {
+  const result = { tasks: [], truncated: false };
+  const tasksDir = path.join(directory, "tasks");
+  if (!isDirectory(tasksDir)) return result;
+
+  let taskDirs;
+  try {
+    taskDirs = fs
+      .readdirSync(tasksDir)
+      .map((name) => path.join(tasksDir, name))
+      .filter((child) => isDirectory(child))
+      .sort((left, right) =>
+        naturalNameCompare(path.basename(left), path.basename(right)),
+      );
+  } catch (error) {
+    warnings.push(`Could not read tasks directory: ${error.message}`);
+    return result;
+  }
+
+  result.truncated = taskDirs.length > MAX_AGENT_TASK_ITEMS;
+  if (result.truncated) {
+    warnings.push(
+      `Skipped ${taskDirs.length - MAX_AGENT_TASK_ITEMS} agent task directories: too many directories in tasks.`,
+    );
+  }
+
+  const logBudget = { remaining: MAX_TOTAL_AGENT_LOG_BYTES };
+  for (const taskDir of taskDirs.slice(0, MAX_AGENT_TASK_ITEMS)) {
+    let taskJson = {};
+    const taskPath = path.join(taskDir, "task.json");
+    if (pathExists(taskPath)) {
+      const value = loadJson(taskPath, warnings, budget);
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        taskJson = value;
+      } else {
+        warnings.push(
+          `${path.basename(taskPath)} did not contain a JSON object.`,
+        );
+        taskJson = {};
+      }
+    } else {
+      warnings.push(
+        `Missing ${path.basename(taskPath)} for an agent task directory.`,
+      );
+    }
+
+    const sessionPaths = sortedSessionJsonPaths(path.join(taskDir, "sessions"));
+    let sessionsTruncated = sessionPaths.length > MAX_AGENT_SESSION_ITEMS;
+    if (sessionsTruncated) {
+      warnings.push(
+        `Skipped ${sessionPaths.length - MAX_AGENT_SESSION_ITEMS} agent session files: too many files in a sessions directory.`,
+      );
+    }
+    const sessions = [];
+    for (const [index, sessionPath] of sessionPaths
+      .slice(0, MAX_AGENT_SESSION_ITEMS)
+      .entries()) {
+      let sessionJson = loadJson(sessionPath, warnings, budget);
+      if (
+        !sessionJson ||
+        typeof sessionJson !== "object" ||
+        Array.isArray(sessionJson)
+      ) {
+        sessionJson = {};
+      }
+      sessions.push(
+        agentSessionPayload(
+          sessionJson,
+          sessionPath,
+          taskDir,
+          String(index + 1),
+          warnings,
+          logBudget,
+        ),
+      );
+    }
+
+    const embeddedSessions = taskJson.sessions;
+    if (!sessions.length && Array.isArray(embeddedSessions)) {
+      sessionsTruncated =
+        sessionsTruncated || embeddedSessions.length > MAX_AGENT_SESSION_ITEMS;
+      for (const [index, sessionJson] of embeddedSessions
+        .slice(0, MAX_AGENT_SESSION_ITEMS)
+        .entries()) {
+        if (
+          sessionJson &&
+          typeof sessionJson === "object" &&
+          !Array.isArray(sessionJson)
+        ) {
+          sessions.push(
+            agentSessionPayload(
+              sessionJson,
+              null,
+              taskDir,
+              String(index + 1),
+              warnings,
+              logBudget,
+            ),
+          );
+        }
+      }
+    }
+
+    const taskId = safeText(taskJson.id, 200);
+    result.tasks.push({
+      id: taskId,
+      name: safeText(taskJson.name, 500),
+      state: safeText(taskJson.state, 100),
+      created_at: safeText(taskJson.created_at, 100),
+      updated_at: safeText(taskJson.updated_at, 100),
+      html_url: agentTaskHtmlUrl(owner, repo, taskId),
+      sessions,
+      sessions_truncated: sessionsTruncated,
+    });
+  }
+  return result;
+}
+
 function cveList(value) {
   const items = Array.isArray(value)
     ? value
@@ -589,6 +952,14 @@ function normalizePr(owner, repo, number, directory) {
     .filter(([, file]) => !fs.existsSync(file))
     .map(([name]) => name);
 
+  const agentTaskData = loadAgentTasks(
+    directory,
+    warnings,
+    budget,
+    owner,
+    repo,
+  );
+
   const [body, bodyTruncated] = truncateText(prJson.body);
   const data = {
     available: true,
@@ -649,6 +1020,8 @@ function normalizePr(owner, repo, number, directory) {
     cwes: fs.existsSync(path.join(directory, "cwes.json"))
       ? cweList(loadJson(path.join(directory, "cwes.json"), warnings, budget))
       : [],
+    agent_tasks: agentTaskData.tasks,
+    agent_tasks_truncated: agentTaskData.truncated,
   };
   return data;
 }

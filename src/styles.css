@@ -1428,6 +1428,104 @@ button.sortable-header-button:hover {
   white-space: pre;
 }
 
+.agent-task-card {
+  border-top: 1px solid #e2e8f2;
+  margin-top: 1rem;
+  padding-top: 1rem;
+}
+
+.agent-task-heading {
+  margin-bottom: 0.7rem;
+}
+
+.agent-task-heading h3 {
+  font-size: 1rem;
+  margin: 0 0 0.2rem;
+  overflow-wrap: anywhere;
+}
+
+.agent-task-heading p {
+  margin: 0;
+}
+
+.agent-task-hash {
+  margin: 0.15rem 0;
+}
+
+.agent-task-hash code {
+  overflow-wrap: anywhere;
+}
+
+.agent-session-link-shell > .heading-github-link,
+.agent-session-link-shell > details > .heading-github-link {
+  right: 0.65rem;
+  top: 0.55rem;
+}
+
+.agent-session-card {
+  background: #fbfcfe;
+  border: 1px solid #d9e2ef;
+  border-radius: 8px;
+  margin: 0 0 0.7rem;
+}
+
+.agent-session-card summary {
+  cursor: pointer;
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.75rem;
+}
+
+.agent-session-summary-title {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.agent-session-summary-meta {
+  color: #52637f;
+  font-size: 0.84rem;
+  overflow-wrap: anywhere;
+}
+
+.agent-session-body {
+  border-top: 1px solid #e2e8f2;
+  padding: 0.85rem;
+}
+
+.agent-session-metadata {
+  margin-top: 0;
+}
+
+.agent-session-body h4 {
+  font-size: 0.9rem;
+  margin: 1rem 0 0.4rem;
+}
+
+.agent-session-prompt,
+.agent-session-log {
+  border-radius: 8px;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  margin: 0;
+  max-height: 28rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 0.8rem;
+  white-space: pre-wrap;
+}
+
+.agent-session-prompt {
+  background: #f4f7fb;
+  border: 1px solid #d9e2ef;
+  color: #1f2937;
+  max-height: 14rem;
+}
+
+.agent-session-log {
+  background: #101827;
+  color: #e5edf8;
+}
+
 .commit-card {
   border-top: 1px solid #e2e8f2;
   padding: 0.8rem 0;

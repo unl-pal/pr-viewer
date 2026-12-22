@@ -16,6 +16,8 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import type {
+  PullRequestAgentSession,
+  PullRequestAgentTask,
   PullRequestComment,
   PullRequestCommit,
   PullRequestData,
@@ -582,6 +584,175 @@ function securityReferencesForData(data: PullRequestData | null): string[] {
   ]);
 }
 
+function sessionSummaryMeta(session: PullRequestAgentSession) {
+  return [
+    session.state,
+    session.model,
+    session.created_at ? date(session.created_at) : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function AgentSessionDetails({
+  session,
+  sessionPosition,
+  taskHash,
+  taskHtmlUrl,
+  taskLabel,
+}: {
+  session: PullRequestAgentSession;
+  sessionPosition: number;
+  taskHash: string;
+  taskHtmlUrl: string;
+  taskLabel: string;
+}) {
+  const [hasOpened, setHasOpened] = useState(false);
+  const [isOpen, setIsOpen] = useState(false);
+  const sessionLabel = `Session ${sessionPosition}${
+    session.name ? `: ${session.name}` : ""
+  }`;
+  const headingLink = (
+    <HeadingGitHubLink
+      className="item-heading-link"
+      href={taskHtmlUrl}
+      label={`agent task ${taskHash || taskLabel}`}
+    />
+  );
+
+  return (
+    <div
+      className={`linked-details-shell agent-session-link-shell${
+        taskHtmlUrl ? " has-heading-link" : ""
+      }`}
+    >
+      <details
+        className="agent-session-card"
+        onToggle={(event) => {
+          const open = event.currentTarget.open;
+          setIsOpen(open);
+          if (open) setHasOpened(true);
+        }}
+      >
+        <summary>
+          <span className="agent-session-summary-title">{sessionLabel}</span>
+          <span className="agent-session-summary-meta">
+            {sessionSummaryMeta(session) || "Metadata unavailable"}
+          </span>
+        </summary>
+        {isOpen ? headingLink : null}
+        {hasOpened ? (
+          <div className="agent-session-body">
+            <dl className="metadata-grid agent-session-metadata">
+              <dt>State</dt>
+              <dd>{session.state || "—"}</dd>
+              <dt>Model</dt>
+              <dd>{session.model || "—"}</dd>
+              <dt>Created</dt>
+              <dd>{date(session.created_at)}</dd>
+              <dt>Updated</dt>
+              <dd>{date(session.updated_at)}</dd>
+              <dt>Completed</dt>
+              <dd>{date(session.completed_at)}</dd>
+              <dt>Base branch</dt>
+              <dd>{session.base_ref || "—"}</dd>
+              <dt>Head branch</dt>
+              <dd>{session.head_ref || "—"}</dd>
+            </dl>
+
+            {session.prompt ? (
+              <div>
+                <h4>Prompt</h4>
+                <ScrollRegion
+                  as="pre"
+                  className="agent-session-prompt"
+                  label={`${sessionLabel} prompt`}
+                >
+                  {session.prompt}
+                </ScrollRegion>
+                {truncationNote(session.prompt_truncated)}
+              </div>
+            ) : null}
+
+            <div>
+              <h4>Log</h4>
+              {session.log.available ? (
+                <>
+                  <p className="muted small">
+                    {Math.round((session.log.size_bytes / 1024) * 10) / 10} KB
+                    local log
+                  </p>
+                  {session.log.content ? (
+                    <>
+                      <ScrollRegion
+                        as="pre"
+                        className="agent-session-log"
+                        label={`${sessionLabel} log for ${taskLabel}`}
+                      >
+                        {session.log.content}
+                      </ScrollRegion>
+                      {truncationNote(session.log.truncated)}
+                    </>
+                  ) : (
+                    <p className="muted">The local log file is empty.</p>
+                  )}
+                </>
+              ) : (
+                <p className="muted">
+                  No local log file was found for this session.
+                </p>
+              )}
+            </div>
+          </div>
+        ) : null}
+      </details>
+      {isOpen ? null : headingLink}
+    </div>
+  );
+}
+
+function AgentTaskCard({
+  task,
+  taskPosition,
+}: {
+  task: PullRequestAgentTask;
+  taskPosition: number;
+}) {
+  const taskLabel = task.name || `Agent task ${taskPosition}`;
+  const sessionCount = task.sessions.length;
+  return (
+    <article className="agent-task-card">
+      <div className="agent-task-heading">
+        <h3>{taskLabel}</h3>
+        {task.id ? (
+          <p className="muted small agent-task-hash">
+            GitHub hash: <code>{task.id}</code>
+          </p>
+        ) : null}
+        <p className="muted small">
+          {task.state || "state unknown"} · created {date(task.created_at)} ·{" "}
+          {sessionCount} {sessionCount === 1 ? "session" : "sessions"}
+        </p>
+      </div>
+      {sessionCount ? (
+        task.sessions.map((session, sessionIndex) => (
+          <AgentSessionDetails
+            key={`${taskPosition}-${session.id || sessionIndex}`}
+            session={session}
+            sessionPosition={sessionIndex + 1}
+            taskHash={task.id}
+            taskHtmlUrl={task.html_url}
+            taskLabel={taskLabel}
+          />
+        ))
+      ) : (
+        <p className="muted">No session metadata was found for this task.</p>
+      )}
+      {truncationNote(task.sessions_truncated)}
+    </article>
+  );
+}
+
 function sectionLinksForData(data: PullRequestData | null): PrSectionLink[] {
   if (!data?.available) return [];
 
@@ -589,6 +760,9 @@ function sectionLinksForData(data: PullRequestData | null): PrSectionLink[] {
   if (data.pr) links.push({ id: "pr-section-metadata", label: "Metadata" });
   if ((data.cves ?? []).length || (data.cwes ?? []).length) {
     links.push({ id: "pr-section-security", label: "Security" });
+  }
+  if (data.agent_tasks?.length) {
+    links.push({ id: "pr-section-sessions", label: "Sessions" });
   }
   links.push({ id: "pr-section-diff", label: "Diff" });
   if (data.commits?.length) {
@@ -787,6 +961,7 @@ export default function PrDataViewer({
   const timeline = data.timeline ?? [];
   const cves = data.cves ?? [];
   const cwes = data.cwes ?? [];
+  const agentTasks = data.agent_tasks ?? [];
 
   return (
     <div className="pr-local-data">
@@ -995,6 +1170,23 @@ export default function PrDataViewer({
               </table>
             </ScrollRegion>
           ) : null}
+        </section>
+      ) : null}
+
+      {agentTasks.length ? (
+        <section className="data-section" id="pr-section-sessions">
+          <h2>Sessions</h2>
+          <p className="muted">
+            Cached coding-agent task and session data for this pull request.
+          </p>
+          {agentTasks.map((task, taskIndex) => (
+            <AgentTaskCard
+              key={`${task.id || "task"}-${taskIndex}`}
+              task={task}
+              taskPosition={taskIndex + 1}
+            />
+          ))}
+          {truncationNote(data.agent_tasks_truncated)}
         </section>
       ) : null}
 

@@ -68,6 +68,37 @@ export type PullRequestTimelineEvent = {
   html_url: string;
 };
 
+export type PullRequestAgentSession = {
+  id: string;
+  name: string;
+  state: string;
+  model: string;
+  base_ref: string;
+  head_ref: string;
+  created_at: string;
+  updated_at: string;
+  completed_at: string;
+  prompt: string;
+  prompt_truncated: boolean;
+  log: {
+    available: boolean;
+    content: string;
+    truncated: boolean;
+    size_bytes: number;
+  };
+};
+
+export type PullRequestAgentTask = {
+  id: string;
+  name: string;
+  state: string;
+  created_at: string;
+  updated_at: string;
+  html_url: string;
+  sessions: PullRequestAgentSession[];
+  sessions_truncated: boolean;
+};
+
 export type PullRequestData = {
   available: boolean;
   configured: boolean;
@@ -119,6 +150,8 @@ export type PullRequestData = {
   timeline_truncated?: boolean;
   cves?: string[];
   cwes?: Array<{ id: string; mentioned: boolean; via_cves: string[] }>;
+  agent_tasks?: PullRequestAgentTask[];
+  agent_tasks_truncated?: boolean;
 };
 
 export type ManifestEntry = {

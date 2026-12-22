@@ -1,6 +1,6 @@
 # Standalone PR Viewer
 
-A frontend-only viewer for browsing a locally cached collection of GitHub pull requests. It preserves the rich pull-request display from the CREST labeling application—including metadata, Markdown, diffs, commits, reviews, comments, timelines, and security references—but does not require Django, PostgreSQL, Docker, or a backend API.
+A frontend-only viewer for browsing a locally cached collection of GitHub pull requests. It preserves the rich pull-request display from the CREST labeling application—including metadata, Markdown, diffs, commits, reviews, comments, timelines, security references, and coding-agent sessions—but does not require Django, PostgreSQL, Docker, or a backend API.
 
 ## How it works
 
@@ -27,11 +27,19 @@ data/
             ├── commits/
             │   ├── <commit-sha>.json
             │   └── <commit-sha>.diff
+            ├── tasks/
+            │   └── <sequence>-<task-uuid>/
+            │       ├── task.json
+            │       ├── prompts/
+            │       │   └── <sequence>.txt
+            │       └── sessions/
+            │           ├── <sequence>-<session-uuid>.json
+            │           └── <sequence>-<session-uuid>.log
             ├── cves.json
             └── cwes.json
 ```
 
-Only the directories themselves are required for discovery. Individual files may be missing; the viewer will show the available data and identify missing optional files.
+Only the owner/repository/pull-request directories themselves are required for discovery. Individual files and optional directories may be missing; the viewer will show the available data and identify missing optional files. Coding-agent task metadata lives in `task.json`; sessions normally have a numbered JSON metadata file and matching `.log`, while `prompts/<sequence>.txt` can provide the prompt for follow-up sessions.
 
 Example:
 
@@ -185,6 +193,7 @@ Select a pull request to view its details. Detail pages can include:
 - a syntax-highlighted diff viewer with a file tree and unified/split display controls
 - commit details and changed-file tables
 - reviews, inline review comments, issue comments, and timeline entries
+- coding-agent tasks, session metadata, prompts, and local session logs when present
 - CVE and CWE references when present
 - links to the corresponding objects on GitHub
 
